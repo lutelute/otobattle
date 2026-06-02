@@ -16,6 +16,16 @@ export interface HudState {
 
 export function useGameLoop(canvasRef: React.RefObject<HTMLCanvasElement | null>) {
   const stateRef = useRef<GameState>(createInitialState())
+  // 初回はタイトル画面から開始（START操作で AudioContext を解禁するため）
+  const initedRef = useRef(false)
+  if (!initedRef.current) {
+    initedRef.current = true
+    stateRef.current.phase = 'title'
+    // 開発時のみ、テスト・デバッグ用に最新状態を window へ公開
+    if (import.meta.env.DEV) {
+      ;(window as unknown as Record<string, unknown>).__otoState = () => stateRef.current
+    }
+  }
   const inputRef = useRef<GameInput>({ activeNote: null, source: null })
   const rafRef = useRef<number>(0)
   const lastTimeRef = useRef<number>(0)
@@ -53,7 +63,7 @@ export function useGameLoop(canvasRef: React.RefObject<HTMLCanvasElement | null>
 
     const state = stateRef.current
 
-    if (state.phase === 'playing' || state.phase === 'waveAnnounce') {
+    if (state.phase !== 'title' && state.phase !== 'gameover') {
       updateGame(state, dt, inputRef.current)
     }
 

@@ -13,8 +13,8 @@ export const ENEMIES_BASE_COUNT = 2      // 少なめから (was 3)
 export const ENEMIES_INCREMENT = 1       // 緩やかに増加 (was 2)
 export const SPAWN_MARGIN = 50
 
-export const WAVE_ANNOUNCE_DURATION = 2.5
-export const WAVE_INTERVAL = 4.0         // ウェーブ間の間隔を広げる
+export const WAVE_ANNOUNCE_DURATION = 1.6
+export const WAVE_INTERVAL = 1.2         // ウェーブ間の間隔（テンポ重視で短め）
 
 export const NOTE_ATTACK_DISPLAY_DURATION = 0.5
 export const COMBO_TIMEOUT = 2.0
@@ -43,6 +43,27 @@ export const ALTO_CLEF_UNLOCK_WAVE = 4
 export const BEAM_ZIGZAG_AMPLITUDE = 8    // perpendicular offset (px)
 export const BEAM_ZIGZAG_SEGMENTS = 10    // number of zigzag segments
 export const BEAM_LIGHTNING_SEGMENTS = 6  // number of lightning segments
+
+// ── 全面改修：狙撃弾・演出・ステージ・ボス ──
+export const PROJECTILE_SPEED = 5.0        // progress/秒（≈0.2秒で着弾）
+export const PROJECTILE_RADIUS = 5
+
+export const SCORE_POP_LIFE = 0.85
+export const SHAKE_ON_KILL = 0.1
+export const SHAKE_ON_DAMAGE = 0.45
+export const SHAKE_DECAY = 4.0             // シェイク減衰係数（大きいほど速く収まる）
+
+export const STAGE_CLEAR_DURATION = 3.2
+export const BOSS_INTRO_DURATION = 2.6
+export const WAVES_PER_STAGE = 4           // 1ステージの通常ウェーブ数（ステージ定義で上書き可）
+
+// ボス
+export const BOSS_BASE_HP = 4              // HP段階数（パネル全破壊で1減）
+export const BOSS_RADIUS = 58
+export const BOSS_PANEL_COUNT = 3          // 同時要求パネル数（基本）
+export const BOSS_SPEED_X = 45
+export const BOSS_ATTACK_INTERVAL = 2.4    // 通常敵放出間隔(秒)
+export const BOSS_Y = 120                   // ボスのY位置
 
 // Keyboard: letter = natural note, Shift+letter = sharp
 // Handled in useKeyboardInput — no static map needed for sharps

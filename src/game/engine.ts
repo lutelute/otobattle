@@ -1,14 +1,16 @@
-import type { GameState, GameInput, DisplaySettings, BeamStyle } from './types'
+import type { GameState, GameInput, DisplaySettings } from './types'
 import {
   PLAYER_MAX_HP, CANVAS_BASE_WIDTH, CANVAS_BASE_HEIGHT,
-  ENEMY_BASE_SPEED, ENEMY_SPEED_INCREMENT,
-  ENEMIES_BASE_COUNT, ENEMIES_INCREMENT,
-  WAVE_ANNOUNCE_DURATION, WAVE_INTERVAL,
+  ENEMY_BASE_SPEED, ENEMIES_BASE_COUNT,
+  WAVE_ANNOUNCE_DURATION, WAVE_INTERVAL, STAGE_CLEAR_DURATION,
   NOTE_ATTACK_DISPLAY_DURATION, COMBO_TIMEOUT,
-  BEAM_LIFE, COLORS,
+  COLORS, PROJECTILE_SPEED, SHAKE_ON_KILL, SHAKE_ON_DAMAGE, SHAKE_DECAY,
+  BOSS_INTRO_DURATION, BOSS_ATTACK_INTERVAL,
 } from './constants'
-import { spawnWaveEnemies, moveEnemies, resetEnemyId } from './enemies'
-import { attackWithNote, checkEnemyPlayerCollision, updateParticles } from './collision'
+import { spawnWaveEnemies, spawnEnemy, moveEnemies, resetEnemyId } from './enemies'
+import { getStage } from './stages'
+import { createBoss, moveBoss, findBossPanel, bossPanelPos, damageBossIfCleared } from './boss'
+import { findSnipeTarget, spawnKillParticles, checkEnemyPlayerCollision, updateParticles, updateProjectiles, updateScorePops } from './collision'
 
 export function createInitialState(settings?: Partial<DisplaySettings>): GameState {
   resetEnemyId()
@@ -24,18 +26,27 @@ export function createInitialState(settings?: Partial<DisplaySettings>): GameSta
     particles: [],
     beams: [],
     score: 0,
-    wave: 0,
-    waveTimer: 0.5, // short delay before first wave
+    wave: 1,
+    waveTimer: WAVE_INTERVAL,
     enemiesPerWave: ENEMIES_BASE_COUNT,
     enemySpeed: ENEMY_BASE_SPEED,
     nextEnemyId: 0,
-    phase: 'playing',
-    waveAnnounceTimer: 0,
+    phase: 'waveAnnounce',          // ステージ1ウェーブ1の告知から開始
+    waveAnnounceTimer: WAVE_ANNOUNCE_DURATION,
     time: 0,
     lastNoteAttack: null,
     noteAttackTimer: 0,
     combo: 0,
     lastAttackTime: 0,
+    aim: { x: CANVAS_BASE_WIDTH / 2, y: CANVAS_BASE_HEIGHT / 2 - 120 },
+    stage: 1,
+    stageWave: 1,
+    bossActive: false,
+    boss: null,
+    projectiles: [],
+    scorePops: [],
+    screenShake: 0,
+    stageClearTimer: 0,
     settings: { showSolfege: true, theme: 'dark', instrument: 'piano', ...settings },
   }
 }
@@ -45,63 +56,141 @@ export function updateGame(state: GameState, dt: number, input: GameInput): void
 
   state.time += dt
 
-  // Wave announce phase
+  // ── ウェーブ告知フェーズ ──
   if (state.phase === 'waveAnnounce') {
     state.waveAnnounceTimer -= dt
     if (state.waveAnnounceTimer <= 0) {
       state.phase = 'playing'
-      // Spawn enemies for this wave
+      // このステージの設定で敵を生成
+      const stageDef = getStage(state.stage)
+      state.enemySpeed = stageDef.enemySpeed
+      state.enemiesPerWave = stageDef.enemiesPerWave
       const cx = CANVAS_BASE_WIDTH / 2
       const cy = CANVAS_BASE_HEIGHT / 2
       const newEnemies = spawnWaveEnemies(
-        state.enemiesPerWave, cx, cy, state.enemySpeed, state.wave,
+        stageDef.enemiesPerWave, cx, cy, stageDef.enemySpeed,
+        stageDef.notePool, stageDef.clefs, stageDef.invaderChance,
       )
       state.enemies.push(...newEnemies)
     }
-    // Still process particles and note display during announce
+    // 告知中もエフェクトは進める
     updateParticles(state.particles, dt)
+    updateProjectiles(state.projectiles, state.particles, state.scorePops, dt)
+    updateScorePops(state.scorePops, dt)
     if (state.noteAttackTimer > 0) state.noteAttackTimer -= dt
     return
   }
 
-  // Handle note attack input
-  if (input.activeNote) {
-    // Only attack if this is a new note (not held from previous frame)
-    if (state.lastNoteAttack !== input.activeNote || state.noteAttackTimer <= 0) {
-      const { kills, hitPositions } = attackWithNote(input.activeNote, state.enemies, state.particles)
-      state.lastNoteAttack = input.activeNote
-      state.noteAttackTimer = NOTE_ATTACK_DISPLAY_DURATION
+  // ── ステージクリア演出フェーズ ──
+  if (state.phase === 'stageClear') {
+    state.stageClearTimer -= dt
+    updateParticles(state.particles, dt)
+    updateProjectiles(state.projectiles, state.particles, state.scorePops, dt)
+    updateScorePops(state.scorePops, dt)
+    if (state.screenShake > 0) {
+      state.screenShake *= Math.exp(-SHAKE_DECAY * dt)
+      if (state.screenShake < 0.002) state.screenShake = 0
+    }
+    if (state.stageClearTimer <= 0) {
+      state.stage++
+      state.stageWave = 1
+      state.wave++
+      state.phase = 'waveAnnounce'
+      state.waveAnnounceTimer = WAVE_ANNOUNCE_DURATION
+    }
+    return
+  }
 
-      // ビーム生成: プレイヤー → 撃破位置
-      const beamColor = COLORS.noteColors[input.activeNote]
-      const beamStyle: BeamStyle = state.combo >= 5 ? 'lightning' : state.combo >= 3 ? 'zigzag' : 'straight'
-      for (const pos of hitPositions) {
-        state.beams.push({
+  // ── ボス登場フェーズ ──
+  if (state.phase === 'bossIntro') {
+    state.waveAnnounceTimer -= dt
+    if (state.waveAnnounceTimer <= 0) {
+      state.boss = createBoss(getStage(state.stage))
+      state.bossActive = true
+      state.phase = 'playing'
+    }
+    updateParticles(state.particles, dt)
+    updateProjectiles(state.projectiles, state.particles, state.scorePops, dt)
+    updateScorePops(state.scorePops, dt)
+    if (state.noteAttackTimer > 0) state.noteAttackTimer -= dt
+    return
+  }
+
+  // ── 音名入力 → 照準に最も近い「同音名の敵 or ボスパネル」を狙撃 ──
+  if (input.activeNote) {
+    // 立ち上がり（新規キー or 別の音）でのみ発火。押しっぱなしは連射しない
+    if (state.lastNoteAttack !== input.activeNote) {
+      const note = input.activeNote
+      state.lastNoteAttack = note
+      state.noteAttackTimer = NOTE_ATTACK_DISPLAY_DURATION
+      const noteColor = COLORS.noteColors[note]
+      const aim = state.aim
+
+      // 通常敵の候補（照準最寄り）
+      const enemyTarget = findSnipeTarget(note, state.enemies, aim)
+      const dEnemy = enemyTarget
+        ? (enemyTarget.pos.x - aim.x) ** 2 + (enemyTarget.pos.y - aim.y) ** 2
+        : Infinity
+
+      // ボスパネルの候補
+      let bossPanelIdx = -1
+      let bossPanelP: { x: number; y: number } | null = null
+      let dBoss = Infinity
+      if (state.bossActive && state.boss) {
+        bossPanelIdx = findBossPanel(note, state.boss)
+        if (bossPanelIdx >= 0) {
+          bossPanelP = bossPanelPos(state.boss, bossPanelIdx)
+          dBoss = (bossPanelP.x - aim.x) ** 2 + (bossPanelP.y - aim.y) ** 2
+        }
+      }
+
+      // 狙撃弾＋コンボ＋スコアの共通処理
+      const fire = (tx: number, ty: number, baseValue: number) => {
+        if (state.time - state.lastAttackTime < COMBO_TIMEOUT) state.combo += 1
+        else state.combo = 1
+        state.lastAttackTime = state.time
+        const mult = Math.max(1, Math.floor(state.combo / 3))
+        const value = baseValue * mult
+        state.score += value
+        state.projectiles.push({
           from: { x: state.player.pos.x, y: state.player.pos.y },
-          to: { x: pos.x, y: pos.y },
-          color: beamColor,
-          life: BEAM_LIFE,
-          maxLife: BEAM_LIFE,
-          style: beamStyle,
+          pos: { x: state.player.pos.x, y: state.player.pos.y },
+          target: { x: tx, y: ty },
+          targetId: -1,
+          color: noteColor,
+          progress: 0,
+          speed: PROJECTILE_SPEED,
+          value,
         })
       }
 
-      if (kills > 0) {
-        // Combo system
-        if (state.time - state.lastAttackTime < COMBO_TIMEOUT) {
-          state.combo += kills
-        } else {
-          state.combo = kills
+      if (bossPanelIdx >= 0 && bossPanelP && state.boss && dBoss <= dEnemy) {
+        // ボスパネルを破壊
+        state.boss.panels[bossPanelIdx].alive = false
+        fire(bossPanelP.x, bossPanelP.y, 150)
+        const damaged = damageBossIfCleared(state.boss, getStage(state.stage))
+        if (damaged && state.boss.hp <= 0) {
+          // ボス撃破
+          spawnKillParticles(state.boss.pos, noteColor, state.particles, 28)
+          state.score += 2000
+          state.screenShake = Math.min(1.5, state.screenShake + 0.9)
+          state.bossActive = false
+          state.boss = null
+          state.phase = 'stageClear'
+          state.stageClearTimer = STAGE_CLEAR_DURATION
+        } else if (damaged) {
+          state.screenShake = Math.min(1.3, state.screenShake + 0.5)
         }
-        state.lastAttackTime = state.time
-        const comboMultiplier = Math.max(1, Math.floor(state.combo / 3))
-        state.score += kills * 100 * comboMultiplier
+      } else if (enemyTarget) {
+        // 通常敵を狙撃
+        enemyTarget.alive = false
+        fire(enemyTarget.pos.x, enemyTarget.pos.y, 100)
       }
+      // 空振り（同音名が居ない）はペナルティなし・コンボ維持
     }
   } else {
-    if (state.noteAttackTimer <= 0) {
-      state.lastNoteAttack = null
-    }
+    // キーを離したら即リセット → 同じ音の連続スナイプを可能にする
+    state.lastNoteAttack = null
   }
 
   if (state.noteAttackTimer > 0) state.noteAttackTimer -= dt
@@ -109,7 +198,21 @@ export function updateGame(state: GameState, dt: number, input: GameInput): void
   // Move enemies
   moveEnemies(state.enemies, dt)
 
-  // Check collisions
+  // ボス更新（移動＋手下の放出）
+  if (state.bossActive && state.boss) {
+    moveBoss(state.boss, dt)
+    state.boss.attackTimer -= dt
+    if (state.boss.attackTimer <= 0) {
+      state.boss.attackTimer = BOSS_ATTACK_INTERVAL
+      const sd = getStage(state.stage)
+      state.enemies.push(
+        spawnEnemy(CANVAS_BASE_WIDTH / 2, CANVAS_BASE_HEIGHT / 2, sd.enemySpeed, sd.notePool, sd.clefs),
+      )
+    }
+  }
+
+  // Check collisions（HP変化で被弾シェイクを発火）
+  const hpBefore = state.player.hp
   checkEnemyPlayerCollision(state.enemies, state.player, state.time)
 
   // インベーダーが画面最下段に到達したらダメージ＆消滅
@@ -124,6 +227,9 @@ export function updateGame(state: GameState, dt: number, input: GameInput): void
       }
     }
   }
+  if (state.player.hp < hpBefore) {
+    state.screenShake = Math.min(1.3, state.screenShake + SHAKE_ON_DAMAGE)
+  }
 
   // Update damage flash
   if (state.player.damageFlash > 0) {
@@ -136,7 +242,16 @@ export function updateGame(state: GameState, dt: number, input: GameInput): void
   // Update particles
   updateParticles(state.particles, dt)
 
-  // Update beams
+  // 狙撃弾・スコアポップ・画面シェイク
+  const impacts = updateProjectiles(state.projectiles, state.particles, state.scorePops, dt)
+  if (impacts > 0) state.screenShake = Math.min(1.3, state.screenShake + SHAKE_ON_KILL * impacts)
+  updateScorePops(state.scorePops, dt)
+  if (state.screenShake > 0) {
+    state.screenShake *= Math.exp(-SHAKE_DECAY * dt)
+    if (state.screenShake < 0.002) state.screenShake = 0
+  }
+
+  // Update beams（旧演出。現状未使用だが互換のため残す）
   for (let i = state.beams.length - 1; i >= 0; i--) {
     state.beams[i].life -= dt
     if (state.beams[i].life <= 0) state.beams.splice(i, 1)
@@ -148,16 +263,23 @@ export function updateGame(state: GameState, dt: number, input: GameInput): void
     return
   }
 
-  // Wave management
-  if (state.enemies.length === 0) {
+  // ── ステージ／ウェーブ進行（ボス戦中は進めない）──
+  if (!state.bossActive && state.enemies.length === 0 && state.projectiles.length === 0) {
+    const stageDef = getStage(state.stage)
     state.waveTimer -= dt
     if (state.waveTimer <= 0) {
-      state.wave++
-      state.enemiesPerWave = ENEMIES_BASE_COUNT + (state.wave - 1) * ENEMIES_INCREMENT
-      state.enemySpeed = ENEMY_BASE_SPEED + (state.wave - 1) * ENEMY_SPEED_INCREMENT
-      state.phase = 'waveAnnounce'
-      state.waveAnnounceTimer = WAVE_ANNOUNCE_DURATION
       state.waveTimer = WAVE_INTERVAL
+      if (state.stageWave < stageDef.wavesPerStage) {
+        // 次のウェーブへ
+        state.stageWave++
+        state.wave++
+        state.phase = 'waveAnnounce'
+        state.waveAnnounceTimer = WAVE_ANNOUNCE_DURATION
+      } else {
+        // 全ウェーブ討伐 → ボス登場
+        state.phase = 'bossIntro'
+        state.waveAnnounceTimer = BOSS_INTRO_DURATION
+      }
     }
   }
 }

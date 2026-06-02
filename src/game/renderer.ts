@@ -1,7 +1,9 @@
-import type { GameState, Enemy, DisplaySettings } from './types'
+import type { GameState, Enemy, DisplaySettings, NoteName, ClefType, Boss } from './types'
 import { NOTES, getStaffPlacement } from './notes'
-import { CANVAS_BASE_WIDTH, CANVAS_BASE_HEIGHT, PLAYER_RADIUS, WAVE_ANNOUNCE_DURATION, COLORS, BEAM_ZIGZAG_AMPLITUDE, BEAM_ZIGZAG_SEGMENTS, BEAM_LIGHTNING_SEGMENTS } from './constants'
+import { CANVAS_BASE_WIDTH, CANVAS_BASE_HEIGHT, PLAYER_RADIUS, WAVE_ANNOUNCE_DURATION, COLORS, BEAM_ZIGZAG_AMPLITUDE, BEAM_ZIGZAG_SEGMENTS, BEAM_LIGHTNING_SEGMENTS, PROJECTILE_RADIUS } from './constants'
 import { drawSharp, drawNoteHead, drawStem, drawLedgerLine, drawTrebleClef, drawBassClef, drawAltoClef } from './musicGlyphs'
+import { getStage } from './stages'
+import { bossPanelPos } from './boss'
 
 let smuflReady = false
 export function setSmuflReady(ready: boolean) { smuflReady = ready }
@@ -67,8 +69,15 @@ export function render(
   ctx.save()
   ctx.clearRect(0, 0, canvasWidth, canvasHeight)
 
-  const offsetX = (canvasWidth - CANVAS_BASE_WIDTH * scale) / 2
-  const offsetY = (canvasHeight - CANVAS_BASE_HEIGHT * scale) / 2
+  // 画面シェイク（ゲーム座標基準の振幅をピクセルに変換）
+  let shakeX = 0, shakeY = 0
+  if (state.screenShake > 0) {
+    const mag = state.screenShake * 14
+    shakeX = (Math.random() - 0.5) * mag
+    shakeY = (Math.random() - 0.5) * mag
+  }
+  const offsetX = (canvasWidth - CANVAS_BASE_WIDTH * scale) / 2 + shakeX * scale
+  const offsetY = (canvasHeight - CANVAS_BASE_HEIGHT * scale) / 2 + shakeY * scale
   ctx.translate(offsetX, offsetY)
   ctx.scale(scale, scale)
 
@@ -93,12 +102,27 @@ export function render(
     drawEnemy(ctx, enemy, state, c)
   }
 
+  // ボス
+  if (state.boss) {
+    drawBoss(ctx, state.boss, state, c)
+  }
+
   // ビーム描画
   for (const beam of state.beams) {
     drawBeam(ctx, beam, c.beamCore)
   }
 
+  // 狙撃弾（プレイヤーの下層から発射されるように先に描画）
+  for (const proj of state.projectiles) {
+    drawProjectile(ctx, proj)
+  }
+
   drawPlayer(ctx, state, c)
+
+  // 照準レティクル（プレイ中のみ）
+  if (state.phase !== 'title' && state.phase !== 'gameover') {
+    drawAim(ctx, state)
+  }
 
   if (state.lastNoteAttack && state.noteAttackTimer > 0) {
     const progress = 1 - state.noteAttackTimer / 0.5
@@ -115,16 +139,65 @@ export function render(
   }
 
   if (state.phase === 'waveAnnounce') {
+    const stageDef = getStage(state.stage)
     const progress = 1 - state.waveAnnounceTimer / WAVE_ANNOUNCE_DURATION
     const alpha = progress < 0.5 ? progress * 2 : (1 - progress) * 2
+    const cx = CANVAS_BASE_WIDTH / 2
+    const cy = CANVAS_BASE_HEIGHT / 2
     ctx.save()
     ctx.globalAlpha = Math.max(0, alpha)
-    ctx.fillStyle = c.waveText
-    ctx.font = 'bold 36px monospace'
     ctx.textAlign = 'center'
     ctx.textBaseline = 'middle'
-    ctx.fillText(`WAVE ${state.wave}`, CANVAS_BASE_WIDTH / 2, CANVAS_BASE_HEIGHT / 2 - 60)
+    // STAGE n － ステージ名
+    ctx.fillStyle = c.waveText
+    ctx.font = 'bold 20px monospace'
+    ctx.fillText(`STAGE ${state.stage}  ${stageDef.name}`, cx, cy - 86)
+    // WAVE n / total
+    ctx.fillStyle = c.noteColor === '#000000' ? '#000000' : '#e2e8f0'
+    ctx.font = 'bold 34px monospace'
+    ctx.fillText(`WAVE ${state.stageWave} / ${stageDef.wavesPerStage}`, cx, cy - 48)
     ctx.restore()
+  }
+
+  if (state.phase === 'stageClear') {
+    const cx = CANVAS_BASE_WIDTH / 2
+    const cy = CANVAS_BASE_HEIGHT / 2
+    const pulse = 0.7 + 0.3 * Math.sin(state.time * 5)
+    ctx.save()
+    ctx.textAlign = 'center'
+    ctx.textBaseline = 'middle'
+    ctx.globalAlpha = pulse
+    ctx.fillStyle = c.waveText
+    ctx.font = 'bold 40px monospace'
+    ctx.fillText('STAGE CLEAR!', cx, cy - 50)
+    ctx.globalAlpha = 1
+    ctx.fillStyle = c.noteColor === '#000000' ? '#333333' : '#e2e8f0'
+    ctx.font = 'bold 16px monospace'
+    ctx.fillText(`SCORE  ${state.score.toLocaleString()}`, cx, cy)
+    ctx.restore()
+  }
+
+  if (state.phase === 'bossIntro') {
+    const cx = CANVAS_BASE_WIDTH / 2
+    const cy = CANVAS_BASE_HEIGHT / 2
+    const blink = 0.5 + 0.5 * Math.sin(state.time * 9)
+    ctx.save()
+    ctx.textAlign = 'center'
+    ctx.textBaseline = 'middle'
+    ctx.globalAlpha = 0.4 + 0.6 * blink
+    ctx.fillStyle = '#ef4444'
+    ctx.font = 'bold 30px monospace'
+    ctx.fillText('⚠ WARNING ⚠', cx, cy - 60)
+    ctx.globalAlpha = 1
+    ctx.fillStyle = c.waveText
+    ctx.font = 'bold 22px monospace'
+    ctx.fillText('BOSS APPROACHING', cx, cy - 24)
+    ctx.restore()
+  }
+
+  // スコアポップ（最前面付近）
+  for (const sp of state.scorePops) {
+    drawScorePop(ctx, sp)
   }
 
   if (state.player.damageFlash > 0) {
@@ -132,6 +205,53 @@ export function render(
     ctx.fillRect(0, 0, CANVAS_BASE_WIDTH, CANVAS_BASE_HEIGHT)
   }
 
+  ctx.restore()
+}
+
+/** 狙撃弾: 尾を引く閃光＋白コア＋グロー */
+function drawProjectile(ctx: CanvasRenderingContext2D, p: import('./types').Projectile) {
+  const tailStart = {
+    x: p.from.x + (p.pos.x - p.from.x) * 0.55,
+    y: p.from.y + (p.pos.y - p.from.y) * 0.55,
+  }
+  ctx.save()
+  ctx.lineCap = 'round'
+  // 尾
+  ctx.globalAlpha = 0.45
+  ctx.strokeStyle = p.color
+  ctx.lineWidth = 6
+  ctx.beginPath()
+  ctx.moveTo(tailStart.x, tailStart.y)
+  ctx.lineTo(p.pos.x, p.pos.y)
+  ctx.stroke()
+  // 外グロー
+  ctx.globalAlpha = 0.6
+  ctx.fillStyle = p.color
+  ctx.beginPath()
+  ctx.arc(p.pos.x, p.pos.y, PROJECTILE_RADIUS * 1.9, 0, Math.PI * 2)
+  ctx.fill()
+  // 白コア
+  ctx.globalAlpha = 1
+  ctx.fillStyle = '#ffffff'
+  ctx.beginPath()
+  ctx.arc(p.pos.x, p.pos.y, PROJECTILE_RADIUS, 0, Math.PI * 2)
+  ctx.fill()
+  ctx.restore()
+}
+
+/** スコアポップ */
+function drawScorePop(ctx: CanvasRenderingContext2D, sp: import('./types').ScorePop) {
+  const a = Math.min(1, sp.life / sp.maxLife)
+  ctx.save()
+  ctx.globalAlpha = a
+  ctx.font = 'bold 16px monospace'
+  ctx.textAlign = 'center'
+  ctx.textBaseline = 'middle'
+  ctx.lineWidth = 3
+  ctx.strokeStyle = 'rgba(0,0,0,0.6)'
+  ctx.strokeText(`+${sp.value}`, sp.pos.x, sp.pos.y)
+  ctx.fillStyle = sp.color
+  ctx.fillText(`+${sp.value}`, sp.pos.x, sp.pos.y)
   ctx.restore()
 }
 
@@ -161,35 +281,91 @@ function drawPlayer(
   ctx.restore()
 }
 
-/**
- * 敵の描画: 白パネル + 五線譜 + 記号 + 音符
- * 五線譜パネルを縦に大きく表示
- */
-function drawEnemy(
-  ctx: CanvasRenderingContext2D,
-  enemy: Enemy,
-  state: GameState,
-  c: ReturnType<typeof themeColors>,
-) {
-  const noteInfo = NOTES[enemy.note]
-  const placement = getStaffPlacement(enemy.note, enemy.clef)
-  const { pos, radius } = enemy
+const AIM_COLOR = '#5eead4'  // 照準のシアン（テーマ非依存）
+
+/** 照準レティクル + プレイヤー→照準の補助線 */
+function drawAim(ctx: CanvasRenderingContext2D, state: GameState) {
+  const { aim, player } = state
+  const t = state.time
+
+  // プレイヤー → 照準 の補助線
   ctx.save()
-  ctx.translate(pos.x, pos.y)
+  ctx.globalAlpha = 0.22
+  ctx.strokeStyle = AIM_COLOR
+  ctx.lineWidth = 1
+  ctx.setLineDash([4, 6])
+  ctx.beginPath()
+  ctx.moveTo(player.pos.x, player.pos.y)
+  ctx.lineTo(aim.x, aim.y)
+  ctx.stroke()
+  ctx.restore()
 
-  const phase = (enemy.id * 1.37) % (Math.PI * 2)
-  ctx.translate(0, Math.sin(state.time * 3 + phase) * 1.5)
+  // レティクル本体（ゆっくり回転）
+  ctx.save()
+  ctx.translate(aim.x, aim.y)
+  ctx.rotate(t * 0.6)
+  ctx.strokeStyle = AIM_COLOR
+  ctx.shadowColor = AIM_COLOR
+  ctx.shadowBlur = 8
+  ctx.globalAlpha = 0.9
+  ctx.lineWidth = 2
+  const r = 13
+  // 外周（4分割の弧）
+  for (let i = 0; i < 4; i++) {
+    const a0 = (Math.PI / 2) * i + 0.35
+    const a1 = (Math.PI / 2) * i + Math.PI / 2 - 0.35
+    ctx.beginPath()
+    ctx.arc(0, 0, r, a0, a1)
+    ctx.stroke()
+  }
+  ctx.restore()
 
-  if (enemy.hitFlash > 0) ctx.globalAlpha = 0.5
+  // 十字（固定）
+  ctx.save()
+  ctx.translate(aim.x, aim.y)
+  ctx.strokeStyle = AIM_COLOR
+  ctx.globalAlpha = 0.85
+  ctx.lineWidth = 1.5
+  const r2 = 13
+  ctx.beginPath()
+  ctx.moveTo(-r2 - 5, 0); ctx.lineTo(-5, 0)
+  ctx.moveTo(r2 + 5, 0); ctx.lineTo(5, 0)
+  ctx.moveTo(0, -r2 - 5); ctx.lineTo(0, -5)
+  ctx.moveTo(0, r2 + 5); ctx.lineTo(0, 5)
+  ctx.stroke()
+  // 中心ドット
+  ctx.fillStyle = AIM_COLOR
+  ctx.globalAlpha = 0.6
+  ctx.beginPath()
+  ctx.arc(0, 0, 2, 0, Math.PI * 2)
+  ctx.fill()
+  ctx.restore()
+}
 
-  // ── 五線譜パネル（縦に大きく）──
-  const lineGap = 12                         // 線間隔（さらに拡大）
-  const staffH = lineGap * 4                 // 五線の総高さ = 48px
-  const staffW = radius * 2 + 40            // パネル幅
-  const padTop = 22                          // 上余白（加線やステム用）
-  const padBot = 22                          // 下余白（加線やラベル用）
-  const panelH = staffH + padTop + padBot    // 合計 92px
-  const panelTop = -panelH / 2               // 敵の中心を基準にパネルを配置
+// 五線譜パネルの基準寸法（敵・ボス共通）
+const PANEL_LINE_GAP = 12
+const PANEL_STAFF_H = PANEL_LINE_GAP * 4      // 48px
+const PANEL_PAD = 22
+const PANEL_H = PANEL_STAFF_H + PANEL_PAD * 2 // 92px
+
+/**
+ * 五線譜パネルを原点中心に描画（白パネル + 五線 + 記号 + 音符 + ソルフェージュ）
+ * 敵とボスの要求パネルで共通利用する
+ */
+function drawStaffPanel(
+  ctx: CanvasRenderingContext2D,
+  note: NoteName,
+  clef: ClefType,
+  showSolfege: boolean,
+  c: ReturnType<typeof themeColors>,
+  staffW: number,
+) {
+  const noteInfo = NOTES[note]
+  const placement = getStaffPlacement(note, clef)
+  const lineGap = PANEL_LINE_GAP
+  const staffH = PANEL_STAFF_H
+  const panelH = PANEL_H
+  const panelTop = -panelH / 2
 
   // パネル背景（影付き）
   ctx.save()
@@ -205,7 +381,7 @@ function drawEnemy(
   roundRect(ctx, -staffW / 2, panelTop, staffW, panelH, 6)
   ctx.stroke()
 
-  const staffTop = panelTop + padTop
+  const staffTop = panelTop + PANEL_PAD
   const staffBottom = staffTop + staffH
 
   // 五線
@@ -219,87 +395,134 @@ function drawEnemy(
     ctx.stroke()
   }
 
-  // ── 記号（ト音記号 / ヘ音記号 / ハ音記号）──
+  // 記号（ト音 / ヘ音 / ハ音）
   const clefX = -staffW / 2 + 16
-
   if (smuflReady) {
-    // Bravura SMuFLフォント（正確な音楽記号）
     ctx.fillStyle = c.clefColor
     ctx.textAlign = 'center'
     ctx.font = `${lineGap * 4}px Bravura`
     ctx.textBaseline = 'alphabetic'
-
-    if (enemy.clef === 'bass') {
-      const f3LineY = staffTop + 1 * lineGap
-      ctx.fillText(SMUFL_BASS_CLEF, clefX, f3LineY)
-    } else if (enemy.clef === 'alto') {
-      const c4LineY = staffTop + 2 * lineGap
-      ctx.fillText(SMUFL_ALTO_CLEF, clefX, c4LineY)
-    } else {
-      const g4LineY = staffTop + 3 * lineGap
-      ctx.fillText(SMUFL_TREBLE_CLEF, clefX, g4LineY)
-    }
+    if (clef === 'bass') ctx.fillText(SMUFL_BASS_CLEF, clefX, staffTop + 1 * lineGap)
+    else if (clef === 'alto') ctx.fillText(SMUFL_ALTO_CLEF, clefX, staffTop + 2 * lineGap)
+    else ctx.fillText(SMUFL_TREBLE_CLEF, clefX, staffTop + 3 * lineGap)
   } else {
-    // フォールバック: Canvas パス描画
-    if (enemy.clef === 'bass') {
-      const f3LineY = staffTop + 1 * lineGap
-      drawBassClef(ctx, clefX, f3LineY, staffH, c.clefColor)
-    } else if (enemy.clef === 'alto') {
-      const c4LineY = staffTop + 2 * lineGap
-      drawAltoClef(ctx, clefX, c4LineY, staffH, c.clefColor)
-    } else {
-      const g4LineY = staffTop + 3 * lineGap
-      drawTrebleClef(ctx, clefX, g4LineY, staffH, c.clefColor)
-    }
+    if (clef === 'bass') drawBassClef(ctx, clefX, staffTop + 1 * lineGap, staffH, c.clefColor)
+    else if (clef === 'alto') drawAltoClef(ctx, clefX, staffTop + 2 * lineGap, staffH, c.clefColor)
+    else drawTrebleClef(ctx, clefX, staffTop + 3 * lineGap, staffH, c.clefColor)
   }
 
-  // ── 音符 ──
+  // 音符
   const noteX = 10
   const halfGap = lineGap / 2
   const noteY = staffBottom - placement.steps * halfGap
-
-  // 加線
   if (placement.needsLedger) {
-    if (enemy.clef === 'bass') {
-      // ヘ音記号: B3は第5線の上 → 加線は staffTop - lineGap
-      drawLedgerLine(ctx, noteX, staffTop - lineGap, 22, c.staffLine)
-    } else if (enemy.clef === 'alto') {
-      // ハ音記号: A4/B4は第5線の上 → 加線は staffTop - lineGap
-      drawLedgerLine(ctx, noteX, staffTop - lineGap, 22, c.staffLine)
-    } else {
-      // ト音記号: C4は第1線の下 → 加線は staffBottom + lineGap
-      drawLedgerLine(ctx, noteX, staffBottom + lineGap, 22, c.staffLine)
-    }
+    if (clef === 'treble') drawLedgerLine(ctx, noteX, staffBottom + lineGap, 22, c.staffLine)
+    else drawLedgerLine(ctx, noteX, staffTop - lineGap, 22, c.staffLine)
   }
-
-  // シャープ記号
-  if (noteInfo.isSharp) {
-    drawSharp(ctx, noteX - 14, noteY, 10, c.noteColor + 'cc')
-  }
-
-  // 音符ヘッド
+  if (noteInfo.isSharp) drawSharp(ctx, noteX - 14, noteY, 10, c.noteColor + 'cc')
   const noteSize = halfGap + 2
   drawNoteHead(ctx, noteX, noteY, noteSize, c.noteColor)
+  drawStem(ctx, noteX, noteY, noteSize, placement.steps < 4, c.noteColor)
 
-  // ステム（符幹）
-  const stemUp = placement.steps < 4
-  drawStem(ctx, noteX, noteY, noteSize, stemUp, c.noteColor)
-
-  // ── カタカナラベル ──
-  if (state.settings.showSolfege) {
+  // ソルフェージュ
+  if (showSolfege) {
     ctx.fillStyle = c.labelColor
     ctx.font = 'bold 10px monospace'
     ctx.textAlign = 'center'
     ctx.textBaseline = 'top'
     ctx.fillText(noteInfo.solfege, 0, panelTop + panelH + 4)
   }
+}
 
-  // ── インベーダーアイコン（パネル上部に表示） ──
+/** 敵の描画: 五線譜パネル（＋インベーダーアイコン）を上下に揺らして表示 */
+function drawEnemy(
+  ctx: CanvasRenderingContext2D,
+  enemy: Enemy,
+  state: GameState,
+  c: ReturnType<typeof themeColors>,
+) {
+  ctx.save()
+  ctx.translate(enemy.pos.x, enemy.pos.y)
+  const phase = (enemy.id * 1.37) % (Math.PI * 2)
+  ctx.translate(0, Math.sin(state.time * 3 + phase) * 1.5)
+  if (enemy.hitFlash > 0) ctx.globalAlpha = 0.5
+
+  drawStaffPanel(ctx, enemy.note, enemy.clef, state.settings.showSolfege, c, enemy.radius * 2 + 40)
+
   if (enemy.enemyType === 'invader') {
-    drawInvaderIcon(ctx, 0, panelTop - 12, noteInfo.color)
+    drawInvaderIcon(ctx, 0, -PANEL_H / 2 - 12, NOTES[enemy.note].color)
   }
-
   ctx.restore()
+}
+
+/** ボスの描画: 本体（脈動する棘付きボディ）＋ HPバー ＋ 要求音名パネル */
+function drawBoss(
+  ctx: CanvasRenderingContext2D,
+  boss: Boss,
+  state: GameState,
+  c: ReturnType<typeof themeColors>,
+) {
+  const t = state.time
+  const flash = boss.hitFlash > 0
+
+  // 本体
+  ctx.save()
+  ctx.translate(boss.pos.x, boss.pos.y)
+  ctx.shadowColor = flash ? '#ffffff' : '#e94560'
+  ctx.shadowBlur = flash ? 32 : 18
+  ctx.fillStyle = flash ? '#ffffff' : '#7f1d2e'
+  const r = boss.radius * (1 + Math.sin(t * 2) * 0.03)
+  const spikes = 10
+  ctx.beginPath()
+  for (let i = 0; i < spikes * 2; i++) {
+    const a = (Math.PI * i) / spikes - Math.PI / 2
+    const rr = i % 2 === 0 ? r : r * 0.72
+    ctx.lineTo(Math.cos(a) * rr, Math.sin(a) * rr)
+  }
+  ctx.closePath()
+  ctx.fill()
+  ctx.shadowBlur = 0
+  // 内側コア
+  ctx.fillStyle = flash ? '#e94560' : 'rgba(233,69,96,0.4)'
+  ctx.beginPath(); ctx.arc(0, 0, r * 0.5, 0, Math.PI * 2); ctx.fill()
+  // 目
+  ctx.fillStyle = '#fde047'
+  ctx.beginPath(); ctx.arc(-r * 0.22, -r * 0.08, r * 0.12, 0, Math.PI * 2); ctx.fill()
+  ctx.beginPath(); ctx.arc(r * 0.22, -r * 0.08, r * 0.12, 0, Math.PI * 2); ctx.fill()
+  ctx.restore()
+
+  // HPバー
+  const barW = boss.radius * 2.4
+  const barH = 10
+  const barX = boss.pos.x - barW / 2
+  const barY = boss.pos.y - boss.radius - 28
+  ctx.save()
+  ctx.fillStyle = 'rgba(0,0,0,0.45)'
+  roundRect(ctx, barX - 2, barY - 2, barW + 4, barH + 4, 4); ctx.fill()
+  ctx.fillStyle = '#3f1620'
+  roundRect(ctx, barX, barY, barW, barH, 3); ctx.fill()
+  const frac = Math.max(0, boss.hp / boss.maxHp)
+  ctx.fillStyle = '#e94560'
+  roundRect(ctx, barX, barY, barW * frac, barH, 3); ctx.fill()
+  ctx.strokeStyle = 'rgba(0,0,0,0.4)'
+  ctx.lineWidth = 1
+  for (let i = 1; i < boss.maxHp; i++) {
+    const x = barX + (barW * i) / boss.maxHp
+    ctx.beginPath(); ctx.moveTo(x, barY); ctx.lineTo(x, barY + barH); ctx.stroke()
+  }
+  ctx.restore()
+
+  // 要求音名パネル
+  for (let i = 0; i < boss.panels.length; i++) {
+    const panel = boss.panels[i]
+    if (!panel.alive) continue
+    const p = bossPanelPos(boss, i)
+    ctx.save()
+    ctx.translate(p.x, p.y)
+    ctx.scale(0.82, 0.82)
+    drawStaffPanel(ctx, panel.note, panel.clef, state.settings.showSolfege, c, 64)
+    ctx.restore()
+  }
 }
 
 /**
