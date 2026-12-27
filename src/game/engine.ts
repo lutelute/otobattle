@@ -1,4 +1,4 @@
-import type { GameState, GameInput, DisplaySettings } from './types'
+import type { BossTrial, GameState, GameInput, DisplaySettings } from './types'
 import {
   PLAYER_MAX_HP, CANVAS_BASE_WIDTH, CANVAS_BASE_HEIGHT,
   ENEMY_BASE_SPEED, ENEMIES_BASE_COUNT,
@@ -8,11 +8,16 @@ import {
   BOSS_INTRO_DURATION, BOSS_ATTACK_INTERVAL,
 } from './constants'
 import { spawnWaveEnemies, spawnEnemy, moveEnemies, resetEnemyId } from './enemies'
-import { getStage } from './stages'
+import { getStage, STAGES } from './stages'
 import { createBoss, moveBoss, findBossPanel, bossPanelPos, damageBossIfCleared } from './boss'
 import { findSnipeTarget, spawnKillParticles, checkEnemyPlayerCollision, updateParticles, updateProjectiles, updateScorePops } from './collision'
 
-export function createInitialState(settings?: Partial<DisplaySettings>): GameState {
+export function trialStars(state: GameState): number {
+  if (!state.trial || state.phase !== 'trialClear') return 0
+  return 1 + Number(state.player.hp === state.player.maxHp) + Number(state.misses === 0)
+}
+
+export function createInitialState(settings?: Partial<DisplaySettings>, trial?: BossTrial): GameState {
   resetEnemyId()
   return {
     player: {
@@ -25,21 +30,23 @@ export function createInitialState(settings?: Partial<DisplaySettings>): GameSta
     enemies: [],
     particles: [],
     beams: [],
+    hits: 0, misses: 0, peakCombo: 0, escaped: [],
     score: 0,
     wave: 1,
     waveTimer: WAVE_INTERVAL,
     enemiesPerWave: ENEMIES_BASE_COUNT,
     enemySpeed: ENEMY_BASE_SPEED,
     nextEnemyId: 0,
-    phase: 'waveAnnounce',          // ステージ1ウェーブ1の告知から開始
-    waveAnnounceTimer: WAVE_ANNOUNCE_DURATION,
+    phase: trial ? 'bossIntro' : 'waveAnnounce',
+    waveAnnounceTimer: trial ? BOSS_INTRO_DURATION : WAVE_ANNOUNCE_DURATION,
     time: 0,
     lastNoteAttack: null,
     noteAttackTimer: 0,
     combo: 0,
     lastAttackTime: 0,
     aim: { x: CANVAS_BASE_WIDTH / 2, y: CANVAS_BASE_HEIGHT / 2 - 120 },
-    stage: 1,
+    trial,
+    stage: trial?.rush ? 1 : trial?.stage ?? 1,
     stageWave: 1,
     bossActive: false,
     boss: null,
@@ -52,7 +59,12 @@ export function createInitialState(settings?: Partial<DisplaySettings>): GameSta
 }
 
 export function updateGame(state: GameState, dt: number, input: GameInput): void {
-  if (state.phase === 'gameover') return
+  if (state.phase !== 'playing') input.pending.length = 0
+  if (state.phase === 'gameover' || state.phase === 'title' || state.phase === 'trialClear') return
+  // 開始予告と結果演出はそのまま。戦闘中だけゲーム内の時計を遅くする。
+  if (state.phase === 'playing' && state.trial) dt *= state.trial.speed
+  if (state.time - state.lastAttackTime >= COMBO_TIMEOUT) state.combo = 0
+  if (state.noteAttackTimer <= 0) state.lastNoteAttack = null
 
   state.time += dt
 
@@ -92,6 +104,19 @@ export function updateGame(state: GameState, dt: number, input: GameInput): void
       if (state.screenShake < 0.002) state.screenShake = 0
     }
     if (state.stageClearTimer <= 0) {
+      if (state.trial) {
+        if (state.trial.rush && state.stage < STAGES.length) {
+          // HP・命中率・逃した音は通しで記録する。挑戦の開始地点は変えない。
+          state.stage++
+          state.phase = 'bossIntro'
+          state.waveAnnounceTimer = BOSS_INTRO_DURATION
+          state.combo = 0
+          state.player.damageFlash = 0
+          return
+        }
+        state.phase = 'trialClear'
+        return
+      }
       state.stage++
       state.stageWave = 1
       state.wave++
@@ -117,80 +142,79 @@ export function updateGame(state: GameState, dt: number, input: GameInput): void
   }
 
   // ── 音名入力 → 照準に最も近い「同音名の敵 or ボスパネル」を狙撃 ──
-  if (input.activeNote) {
-    // 立ち上がり（新規キー or 別の音）でのみ発火。押しっぱなしは連射しない
-    if (state.lastNoteAttack !== input.activeNote) {
-      const note = input.activeNote
-      state.lastNoteAttack = note
-      state.noteAttackTimer = NOTE_ATTACK_DISPLAY_DURATION
-      const noteColor = COLORS.noteColors[note]
-      const aim = state.aim
+  const note = input.pending.shift()
+  if (note) {
+    state.lastNoteAttack = note
+    state.noteAttackTimer = NOTE_ATTACK_DISPLAY_DURATION
+    const noteColor = COLORS.noteColors[note]
+    const aim = state.aim
 
-      // 通常敵の候補（照準最寄り）
-      const enemyTarget = findSnipeTarget(note, state.enemies, aim)
-      const dEnemy = enemyTarget
-        ? (enemyTarget.pos.x - aim.x) ** 2 + (enemyTarget.pos.y - aim.y) ** 2
-        : Infinity
+    // 通常敵の候補（照準最寄り）
+    const enemyTarget = findSnipeTarget(note, state.enemies, aim)
+    const dEnemy = enemyTarget
+      ? (enemyTarget.pos.x - aim.x) ** 2 + (enemyTarget.pos.y - aim.y) ** 2
+      : Infinity
 
-      // ボスパネルの候補
-      let bossPanelIdx = -1
-      let bossPanelP: { x: number; y: number } | null = null
-      let dBoss = Infinity
-      if (state.bossActive && state.boss) {
-        bossPanelIdx = findBossPanel(note, state.boss)
-        if (bossPanelIdx >= 0) {
-          bossPanelP = bossPanelPos(state.boss, bossPanelIdx)
-          dBoss = (bossPanelP.x - aim.x) ** 2 + (bossPanelP.y - aim.y) ** 2
-        }
+    // ボスパネルの候補
+    let bossPanelIdx = -1
+    let bossPanelP: { x: number; y: number } | null = null
+    let dBoss = Infinity
+    if (state.bossActive && state.boss) {
+      bossPanelIdx = findBossPanel(note, state.boss)
+      if (bossPanelIdx >= 0) {
+        bossPanelP = bossPanelPos(state.boss, bossPanelIdx)
+        dBoss = (bossPanelP.x - aim.x) ** 2 + (bossPanelP.y - aim.y) ** 2
       }
-
-      // 狙撃弾＋コンボ＋スコアの共通処理
-      const fire = (tx: number, ty: number, baseValue: number) => {
-        if (state.time - state.lastAttackTime < COMBO_TIMEOUT) state.combo += 1
-        else state.combo = 1
-        state.lastAttackTime = state.time
-        const mult = Math.max(1, Math.floor(state.combo / 3))
-        const value = baseValue * mult
-        state.score += value
-        state.projectiles.push({
-          from: { x: state.player.pos.x, y: state.player.pos.y },
-          pos: { x: state.player.pos.x, y: state.player.pos.y },
-          target: { x: tx, y: ty },
-          targetId: -1,
-          color: noteColor,
-          progress: 0,
-          speed: PROJECTILE_SPEED,
-          value,
-        })
-      }
-
-      if (bossPanelIdx >= 0 && bossPanelP && state.boss && dBoss <= dEnemy) {
-        // ボスパネルを破壊
-        state.boss.panels[bossPanelIdx].alive = false
-        fire(bossPanelP.x, bossPanelP.y, 150)
-        const damaged = damageBossIfCleared(state.boss, getStage(state.stage))
-        if (damaged && state.boss.hp <= 0) {
-          // ボス撃破
-          spawnKillParticles(state.boss.pos, noteColor, state.particles, 28)
-          state.score += 2000
-          state.screenShake = Math.min(1.5, state.screenShake + 0.9)
-          state.bossActive = false
-          state.boss = null
-          state.phase = 'stageClear'
-          state.stageClearTimer = STAGE_CLEAR_DURATION
-        } else if (damaged) {
-          state.screenShake = Math.min(1.3, state.screenShake + 0.5)
-        }
-      } else if (enemyTarget) {
-        // 通常敵を狙撃
-        enemyTarget.alive = false
-        fire(enemyTarget.pos.x, enemyTarget.pos.y, 100)
-      }
-      // 空振り（同音名が居ない）はペナルティなし・コンボ維持
     }
-  } else {
-    // キーを離したら即リセット → 同じ音の連続スナイプを可能にする
-    state.lastNoteAttack = null
+
+    // 狙撃弾＋コンボ＋スコアの共通処理
+    const fire = (tx: number, ty: number, baseValue: number) => {
+      if (state.time - state.lastAttackTime < COMBO_TIMEOUT) state.combo += 1
+      else state.combo = 1
+      state.lastAttackTime = state.time
+      state.hits++
+      state.peakCombo = Math.max(state.combo, state.peakCombo)
+      const mult = Math.max(1, Math.floor(state.combo / 3))
+      const value = baseValue * mult
+      state.score += value
+      state.projectiles.push({
+        from: { x: state.player.pos.x, y: state.player.pos.y },
+        pos: { x: state.player.pos.x, y: state.player.pos.y },
+        target: { x: tx, y: ty },
+        targetId: -1,
+        color: noteColor,
+        progress: 0,
+        speed: PROJECTILE_SPEED,
+        value,
+      })
+    }
+
+    if (bossPanelIdx >= 0 && bossPanelP && state.boss && dBoss <= dEnemy) {
+      // ボスパネルを破壊
+      state.boss.panels[bossPanelIdx].alive = false
+      fire(bossPanelP.x, bossPanelP.y, 150)
+      const damaged = damageBossIfCleared(state.boss, getStage(state.stage))
+      if (damaged && state.boss.hp <= 0) {
+        // ボス撃破
+        spawnKillParticles(state.boss.pos, noteColor, state.particles, 28)
+        state.score += 2000
+        state.screenShake = Math.min(1.5, state.screenShake + 0.9)
+        // 撃破した瞬間に残敵と衝突してクリアが取り消されないようにする。
+        state.enemies = []
+        state.bossActive = false
+        state.boss = null
+        state.phase = 'stageClear'
+        state.stageClearTimer = STAGE_CLEAR_DURATION
+      } else if (damaged) {
+        state.screenShake = Math.min(1.3, state.screenShake + 0.5)
+      }
+    } else if (enemyTarget) {
+      // 通常敵を狙撃
+      enemyTarget.alive = false
+      fire(enemyTarget.pos.x, enemyTarget.pos.y, 100)
+    } else if (state.enemies.length || state.bossActive) {
+      state.misses++
+    }
   }
 
   if (state.noteAttackTimer > 0) state.noteAttackTimer -= dt
@@ -213,19 +237,23 @@ export function updateGame(state: GameState, dt: number, input: GameInput): void
 
   // Check collisions（HP変化で被弾シェイクを発火）
   const hpBefore = state.player.hp
-  checkEnemyPlayerCollision(state.enemies, state.player, state.time)
+  const escaped = checkEnemyPlayerCollision(state.enemies, state.player, state.time)
 
   // インベーダーが画面最下段に到達したらダメージ＆消滅
   for (const e of state.enemies) {
     if (!e.alive || e.enemyType !== 'invader') continue
     if (e.pos.y >= CANVAS_BASE_HEIGHT - 20) {
       e.alive = false
+      escaped.push(e)
       if (state.time >= state.player.invincibleUntil) {
         state.player.hp--
         state.player.invincibleUntil = state.time + 1.5
         state.player.damageFlash = 0.3
       }
     }
+  }
+  for (const { note, clef } of escaped) {
+    if (!state.escaped.some(e => e.note === note && e.clef === clef)) state.escaped.push({ note, clef })
   }
   if (state.player.hp < hpBefore) {
     state.screenShake = Math.min(1.3, state.screenShake + SHAKE_ON_DAMAGE)

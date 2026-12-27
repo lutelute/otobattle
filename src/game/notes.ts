@@ -58,7 +58,7 @@ export const BASS_STAFF_PLACEMENT: Record<NoteName, StaffPlacement> = {
   'G#': { steps:  7, onLine: false, needsLedger: false },
   'A':  { steps:  8, onLine: true,  needsLedger: false },  // 第5線（最上線）
   'A#': { steps:  8, onLine: true,  needsLedger: false },
-  'B':  { steps:  9, onLine: false, needsLedger: true  },  // 加線上（第5線の上）
+  'B':  { steps:  9, onLine: false, needsLedger: false },  // 第5線のすぐ上
 }
 
 /** ハ音記号（アルト）: C4-B4 として表示（C4が第3線） */
@@ -72,8 +72,8 @@ export const ALTO_STAFF_PLACEMENT: Record<NoteName, StaffPlacement> = {
   'F#': { steps:  7, onLine: false, needsLedger: false },
   'G':  { steps:  8, onLine: true,  needsLedger: false },  // 第5線（最上線）
   'G#': { steps:  8, onLine: true,  needsLedger: false },
-  'A':  { steps:  9, onLine: false, needsLedger: true  },  // 加線上（第5線の上）
-  'A#': { steps:  9, onLine: false, needsLedger: true  },
+  'A':  { steps:  9, onLine: false, needsLedger: false },  // 第5線のすぐ上
+  'A#': { steps:  9, onLine: false, needsLedger: false },
   'B':  { steps: 10, onLine: true,  needsLedger: true  },  // 加線上（第5線の上の線）
 }
 
@@ -119,23 +119,8 @@ export const BLACK_NOTE_NAMES: NoteName[] = ['C#', 'D#', 'F#', 'G#', 'A#']
  * Returns null if too far (>50 cents)
  */
 export function frequencyToNote(freq: number): NoteName | null {
-  if (freq < 50 || freq > 2000) return null
-
-  // まず基準オクターブ(C4=261.63)に正規化
-  let normalized = freq
-  while (normalized < 261.63 / 1.06) normalized *= 2  // C4の半音下まで引き上げ
-  while (normalized > 523.25 * 1.06) normalized /= 2  // B4の半音上まで引き下げ
-
-  let closest: NoteName | null = null
-  let minCents = Infinity
-
-  for (const note of ALL_NOTE_NAMES) {
-    const cents = Math.abs(1200 * Math.log2(normalized / NOTES[note].frequency))
-    if (cents < minCents) {
-      minCents = cents
-      closest = note
-    }
-  }
-
-  return minCents <= 50 ? closest : null
+  if (!Number.isFinite(freq) || freq < 50 || freq > 2000) return null
+  // 先に半音単位で丸める。B と C をまたぐ境界も同じ幅になる。
+  const midi = Math.round(69 + 12 * Math.log2(freq / 440))
+  return ALL_NOTE_NAMES[midi % 12]
 }

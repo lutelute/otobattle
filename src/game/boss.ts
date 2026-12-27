@@ -16,7 +16,7 @@ function pickPanels(count: number, notePool: NoteName[], clefs: ClefType[]): Bos
     if (pool.length > 0) {
       const idx = randomInt(0, pool.length - 1)
       note = pool[idx]
-      if (pool.length > count) pool.splice(idx, 1) // 余裕があれば重複回避
+      pool.splice(idx, 1)
     } else {
       note = notePool[randomInt(0, notePool.length - 1)]
     }
@@ -46,7 +46,8 @@ export function createBoss(stage: StageDef): Boss {
 export function moveBoss(boss: Boss, dt: number): void {
   boss.patternTimer += dt
   const speedFactor = 0.5 + (1 - boss.hp / boss.maxHp) * 0.6
-  const amp = CANVAS_BASE_WIDTH / 2 - boss.radius - 40
+  const halfWidth = (boss.panels.length - 1) * BOSS_PANEL_SPACING / 2 + 38
+  const amp = CANVAS_BASE_WIDTH / 2 - Math.max(halfWidth, boss.radius + 40)
   boss.pos.x = CANVAS_BASE_WIDTH / 2 + Math.sin(boss.patternTimer * speedFactor) * amp
   if (boss.hitFlash > 0) boss.hitFlash -= dt
 }

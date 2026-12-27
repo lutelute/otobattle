@@ -76,8 +76,8 @@ export function checkEnemyPlayerCollision(
   enemies: Enemy[],
   player: Player,
   currentTime: number,
-): boolean {
-  if (currentTime < player.invincibleUntil) return false
+): Enemy[] {
+  const escaped: Enemy[] = []
 
   for (const e of enemies) {
     if (!e.alive) continue
@@ -86,13 +86,14 @@ export function checkEnemyPlayerCollision(
     const dist = Math.sqrt(dx * dx + dy * dy)
     if (dist < e.radius + 20) { // 20 = player radius
       e.alive = false
+      escaped.push(e)
+      if (currentTime < player.invincibleUntil) continue
       player.hp--
       player.invincibleUntil = currentTime + INVINCIBLE_DURATION
       player.damageFlash = DAMAGE_FLASH_DURATION
-      return true
     }
   }
-  return false
+  return escaped
 }
 
 export function updateParticles(particles: Particle[], dt: number): void {

@@ -1,4 +1,5 @@
-import { useRef, useState } from 'react'
+import { press, release } from '../game/input'
+import { useRef, useState, useSyncExternalStore } from 'react'
 import type { GameInput, NoteName } from '../game/types'
 import { ALL_NOTE_NAMES } from '../game/notes'
 
@@ -7,7 +8,7 @@ interface PianoKeyboardProps {
   micEnabled: boolean
   micError: string | null
   onToggleMic: () => void
-  midiConnected?: boolean
+  toggleMidi?: () => void
   midiDeviceName?: string | null
   midiError?: string | null
   activeMidiNote?: number | null
@@ -24,9 +25,14 @@ const BLACK_KEY_POSITIONS: { note: NoteName; afterWhiteIdx: number }[] = [
   { note: 'A#', afterWhiteIdx: 5 },
 ]
 
-const OCTAVES = 4            // 4オクターブ
-const OCTAVE_START = 2       // C2から開始
-const TOTAL_WHITE_KEYS = WHITE_NOTES.length * OCTAVES  // 28
+function keyboardSize() {
+  return window.innerWidth < 620 ? 1 : window.innerWidth < 1000 ? 2 : 4
+}
+
+function onResize(fn: () => void) {
+  window.addEventListener('resize', fn)
+  return () => window.removeEventListener('resize', fn)
+}
 
 /** MIDIノート番号をkeyId形式 'note+octave' に変換 (60=C4, 61=C#4, etc.) */
 function midiNoteToKeyId(midiNote: number): string {
@@ -35,7 +41,9 @@ function midiNoteToKeyId(midiNote: number): string {
   return `${noteName}${octave}`
 }
 
-export function PianoKeyboard({ inputRef, micEnabled, micError, onToggleMic, midiConnected, midiDeviceName, midiError, activeMidiNote }: PianoKeyboardProps) {
+export function PianoKeyboard({ inputRef, micEnabled, micError, onToggleMic, toggleMidi, midiDeviceName, midiError, activeMidiNote }: PianoKeyboardProps) {
+  const octaves = useSyncExternalStore(onResize, keyboardSize)
+  const firstOctave = octaves === 1 ? 4 : octaves === 2 ? 3 : 2
   const [activeKey, setActiveKey] = useState<string | null>(null) // "note-octave" で一意識別
   const containerRef = useRef<HTMLDivElement>(null)
 
@@ -43,26 +51,24 @@ export function PianoKeyboard({ inputRef, micEnabled, micError, onToggleMic, mid
   const midiKeyId = activeMidiNote != null ? midiNoteToKeyId(activeMidiNote) : null
 
   const handlePointerDown = (note: NoteName, keyId: string) => {
-    inputRef.current = { activeNote: note, source: 'piano' }
+    press(inputRef.current, note, 'piano')
     setActiveKey(keyId)
   }
 
   const handlePointerUp = () => {
-    if (inputRef.current.source === 'piano') {
-      inputRef.current = { activeNote: null, source: null }
-    }
+    release(inputRef.current, 'piano')
     setActiveKey(null)
   }
 
-  const whiteKeyWidthPct = 100 / TOTAL_WHITE_KEYS
+  const whiteKeyWidthPct = 100 / (WHITE_NOTES.length * octaves)
 
   // 白鍵を全オクターブ分生成
   const whiteKeys: { note: NoteName; octave: number; globalIdx: number }[] = []
-  for (let oct = 0; oct < OCTAVES; oct++) {
+  for (let oct = 0; oct < octaves; oct++) {
     for (let i = 0; i < WHITE_NOTES.length; i++) {
       whiteKeys.push({
         note: WHITE_NOTES[i],
-        octave: OCTAVE_START + oct,
+        octave: firstOctave + oct,
         globalIdx: oct * WHITE_NOTES.length + i,
       })
     }
@@ -70,11 +76,11 @@ export function PianoKeyboard({ inputRef, micEnabled, micError, onToggleMic, mid
 
   // 黒鍵を全オクターブ分生成
   const blackKeys: { note: NoteName; octave: number; globalWhiteIdx: number }[] = []
-  for (let oct = 0; oct < OCTAVES; oct++) {
+  for (let oct = 0; oct < octaves; oct++) {
     for (const bk of BLACK_KEY_POSITIONS) {
       blackKeys.push({
         note: bk.note,
-        octave: OCTAVE_START + oct,
+        octave: firstOctave + oct,
         globalWhiteIdx: oct * WHITE_NOTES.length + bk.afterWhiteIdx,
       })
     }
@@ -91,7 +97,7 @@ export function PianoKeyboard({ inputRef, micEnabled, micError, onToggleMic, mid
           borderTop: '3px solid #5a3520',
         }}
       >
-        <div className="relative" style={{ height: '110px' }}>
+        <div className="relative" style={{ height: 'clamp(68px, 15dvh, 118px)' }}>
           {/* White keys */}
           <div className="flex h-full">
             {whiteKeys.map(({ note, octave }) => {
@@ -103,7 +109,7 @@ export function PianoKeyboard({ inputRef, micEnabled, micError, onToggleMic, mid
 
               return (
                 <button
-                  key={keyId}
+                  key={keyId} aria-label={keyId} onPointerCancel={handlePointerUp}
                   className="relative touch-none"
                   style={{
                     flex: 1,
@@ -130,14 +136,14 @@ export function PianoKeyboard({ inputRef, micEnabled, micError, onToggleMic, mid
                   onContextMenu={(e) => e.preventDefault()}
                 >
                   {/* Cキーにオクターブ番号を表示 */}
-                  {note === 'C' && (
+                  {(note === 'C' || isC4Octave) && (
                     <div className="absolute bottom-1 left-0 right-0 text-center">
                       <div style={{
                         fontFamily: 'var(--pixel-font)',
-                        fontSize: '7px',
+                        fontSize: '12px', fontWeight: 800,
                         color: isActive ? '#fff' : isC4Octave ? '#e94560' : '#888',
                       }}>
-                        C{octave}
+                        {note}{note === 'C' && octave}
                       </div>
                     </div>
                   )}
@@ -155,7 +161,7 @@ export function PianoKeyboard({ inputRef, micEnabled, micError, onToggleMic, mid
 
             return (
               <button
-                key={keyId}
+                key={keyId} aria-label={keyId} onPointerCancel={handlePointerUp}
                 className="absolute top-0 touch-none"
                 style={{
                   left: `${leftPct}%`,
@@ -186,29 +192,11 @@ export function PianoKeyboard({ inputRef, micEnabled, micError, onToggleMic, mid
 
       {/* Input status bar */}
       <div className="flex justify-center items-center gap-3 py-1.5 bg-[#0f0f23] flex-wrap" style={{ fontFamily: 'var(--pixel-font)' }}>
-        {/* MIDI status */}
-        {midiConnected ? (
-          <span className="text-[9px] px-3 py-1 rounded border border-blue-400/60 text-blue-300 bg-blue-500/15">
-            MIDI: {midiDeviceName ?? 'Connected'}
-          </span>
-        ) : midiError ? (
-          <span className="text-red-400 text-[9px]">{midiError}</span>
-        ) : null}
-
-        {/* Mic toggle */}
-        <button
-          onClick={onToggleMic}
-          className={`text-[9px] px-3 py-1 rounded border ${
-            micEnabled
-              ? 'border-green-400/60 text-green-300 bg-green-500/15'
-              : 'border-slate-500 text-slate-400 bg-slate-800/60'
-          }`}
-        >
+        {toggleMidi && <button className="oto-port" onClick={toggleMidi}>MIDI {midiDeviceName ?? 'OFF'}</button>}
+        <button className="oto-port" aria-pressed={micEnabled} onClick={onToggleMic}>
           MIC {micEnabled ? 'ON' : 'OFF'}
         </button>
-        {micError && (
-          <span className="text-red-400 text-[9px]">{micError}</span>
-        )}
+        {(micError || midiError) && <span role="alert" className="text-red-300 text-xs">{micError || midiError}</span>}
       </div>
     </div>
   )

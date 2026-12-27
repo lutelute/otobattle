@@ -1,99 +1,110 @@
 import { useRef, useCallback, useEffect, useState } from 'react'
-import type { GameState, GameInput, DisplaySettings } from '../game/types'
-import { createInitialState, updateGame } from '../game/engine'
+import type { GameState, DisplaySettings, BossTrial } from '../game/types'
+import { createInitialState, updateGame, trialStars } from '../game/engine'
+import { emptyInput } from '../game/input'
 import { render } from '../game/renderer'
+import { playAttackSound, playDamageSound, playGameOverSound, playWaveStartSound } from '../audio/synth'
+import { getBestScore, saveBestScore, saveStars } from '../utils/storage'
 
-export interface HudState {
-  hp: number
-  maxHp: number
-  score: number
-  wave: number
-  combo: number
-  phase: GameState['phase']
-  lastNoteAttack: GameState['lastNoteAttack']
-  settings: DisplaySettings
+function title(settings?: DisplaySettings): GameState {
+  return { ...createInitialState(settings), phase: 'title' }
+}
+
+function snapshot(state: GameState) {
+  const { score, wave, stage, combo, phase, lastNoteAttack, hits, misses, peakCombo } = state
+  return {
+    score, wave, stage, combo, phase, lastNoteAttack, hits, misses, peakCombo,
+    trial: state.trial, stars: trialStars(state),
+    hp: state.player.hp, maxHp: state.player.maxHp, settings: { ...state.settings },
+    escaped: state.escaped.slice(),
+  }
 }
 
 export function useGameLoop(canvasRef: React.RefObject<HTMLCanvasElement | null>) {
-  const stateRef = useRef<GameState>(createInitialState())
-  // 初回はタイトル画面から開始（START操作で AudioContext を解禁するため）
-  const initedRef = useRef(false)
-  if (!initedRef.current) {
-    initedRef.current = true
-    stateRef.current.phase = 'title'
-    // 開発時のみ、テスト・デバッグ用に最新状態を window へ公開
+  const [initial] = useState(() => title())
+  const stateRef = useRef(initial)
+  const inputRef = useRef(emptyInput())
+  const lastTime = useRef(0)
+  const [hud, setHud] = useState(() => snapshot(initial))
+  const [record, setRecord] = useState(false)
+  const [paused, setPaused] = useState(false)
+  const frozen = useRef(false)
+
+  const pause = useCallback((stop: boolean) => {
+    const phase = stateRef.current.phase
+    if (phase === 'title' || phase === 'gameover' || phase === 'trialClear') return
+    frozen.current = stop
+    lastTime.current = 0
+    Object.assign(inputRef.current, emptyInput())
+    setPaused(stop)
+  }, [])
+
+  const reset = useCallback((home: boolean, trial?: BossTrial) => {
+    const settings = stateRef.current.settings
+    stateRef.current = home ? title(settings) : createInitialState(settings, trial)
+    frozen.current = false
+    setPaused(false)
+    setRecord(false)
+    lastTime.current = 0
+    Object.assign(inputRef.current, emptyInput())
+    setHud(snapshot(stateRef.current))
+  }, [])
+
+  useEffect(() => {
+    let frame = 0
+    let lastHud = 0
+    const loop = (time: number) => {
+      frame = requestAnimationFrame(loop)
+      const canvas = canvasRef.current
+      const s = stateRef.current
+      if (!canvas || frozen.current || s.phase === 'title' || s.phase === 'gameover' || s.phase === 'trialClear') return
+      const dt = lastTime.current ? Math.min((time - lastTime.current) / 1000, 0.05) : 0
+      lastTime.current = time
+      const hp = s.player.hp
+      const { phase, wave } = s
+      const attack = phase === 'playing' ? inputRef.current.pending[0] : null
+      updateGame(s, dt, inputRef.current)
+      if (attack) playAttackSound(attack)
+      if (s.player.hp <= 0) {
+        playGameOverSound()
+        if (!s.trial) {
+          setRecord(s.score > getBestScore())
+          saveBestScore(s.score)
+        }
+      } else if (s.player.hp < hp) playDamageSound()
+      const stars = trialStars(s)
+      if (s.trial && stars) saveStars(s.trial, stars)
+      if (wave < s.wave || stars) playWaveStartSound()
+      const ctx = canvas.getContext('2d')
+      if (ctx) render(ctx, s, canvas.width, canvas.height)
+      if (attack || phase !== s.phase || time - lastHud > 100) {
+        lastHud = time
+        setHud(snapshot(s))
+      }
+    }
+    const hide = () => { if (document.hidden) pause(true) }
+    const blur = () => pause(true)
+    const key = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !e.repeat) pause(!frozen.current)
+    }
+    window.addEventListener('blur', blur)
+    document.addEventListener('visibilitychange', hide)
+    window.addEventListener('keydown', key)
+    frame = requestAnimationFrame(loop)
     if (import.meta.env.DEV) {
       ;(window as unknown as Record<string, unknown>).__otoState = () => stateRef.current
     }
+    return () => {
+      cancelAnimationFrame(frame)
+      window.removeEventListener('blur', blur)
+      document.removeEventListener('visibilitychange', hide)
+      window.removeEventListener('keydown', key)
+    }
+  }, [canvasRef, pause])
+
+  const changeSettings = (settings: Partial<DisplaySettings>) => {
+    Object.assign(stateRef.current.settings, settings)
+    setHud(snapshot(stateRef.current))
   }
-  const inputRef = useRef<GameInput>({ activeNote: null, source: null })
-  const rafRef = useRef<number>(0)
-  const lastTimeRef = useRef<number>(0)
-  const [hud, setHud] = useState<HudState>({
-    hp: 5, maxHp: 5, score: 0, wave: 0, combo: 0, phase: 'title', lastNoteAttack: null,
-    settings: { showSolfege: true, theme: 'dark', instrument: 'piano' },
-  })
-  const hudThrottleRef = useRef(0)
-
-  const startGame = useCallback(() => {
-    const settings = stateRef.current.settings
-    stateRef.current = createInitialState(settings)
-    lastTimeRef.current = 0
-  }, [])
-
-  const goToTitle = useCallback(() => {
-    const settings = stateRef.current.settings
-    stateRef.current = createInitialState(settings)
-    stateRef.current.phase = 'title'
-    lastTimeRef.current = 0
-    // 即座にHUDに反映
-    setHud(prev => ({ ...prev, phase: 'title' }))
-  }, [])
-
-  const loop = useCallback((timestamp: number) => {
-    const canvas = canvasRef.current
-    if (!canvas) {
-      rafRef.current = requestAnimationFrame(loop)
-      return
-    }
-
-    if (lastTimeRef.current === 0) lastTimeRef.current = timestamp
-    const dt = Math.min((timestamp - lastTimeRef.current) / 1000, 0.05) // cap at 50ms
-    lastTimeRef.current = timestamp
-
-    const state = stateRef.current
-
-    if (state.phase !== 'title' && state.phase !== 'gameover') {
-      updateGame(state, dt, inputRef.current)
-    }
-
-    const ctx = canvas.getContext('2d')
-    if (ctx) {
-      render(ctx, state, canvas.width, canvas.height)
-    }
-
-    // Throttle HUD updates to ~10fps
-    if (timestamp - hudThrottleRef.current > 100) {
-      hudThrottleRef.current = timestamp
-      setHud({
-        hp: state.player.hp,
-        maxHp: state.player.maxHp,
-        score: state.score,
-        wave: state.wave,
-        combo: state.combo,
-        phase: state.phase,
-        lastNoteAttack: state.lastNoteAttack,
-        settings: { ...state.settings },
-      })
-    }
-
-    rafRef.current = requestAnimationFrame(loop)
-  }, [canvasRef])
-
-  useEffect(() => {
-    rafRef.current = requestAnimationFrame(loop)
-    return () => cancelAnimationFrame(rafRef.current)
-  }, [loop])
-
-  return { hud, inputRef, stateRef, startGame, goToTitle }
+  return { hud, inputRef, stateRef, reset, record, paused, pause, changeSettings }
 }

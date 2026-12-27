@@ -1,73 +1,41 @@
-import { useEffect, useRef, useState, useCallback } from 'react'
+import { useEffect, useState } from 'react'
 import type { GameInput, NoteName, InstrumentType } from '../game/types'
+import { press, release } from '../game/input'
 import { createPitchDetector, stopPitchDetector } from '../audio/pitchDetector'
 import type { PitchDetectorState } from '../audio/pitchDetector'
 
-export function useAudio(
-  inputRef: React.MutableRefObject<GameInput>,
-  enabled: boolean,
-  instrument: InstrumentType = 'piano',
-) {
-  const [micEnabled, setMicEnabled] = useState(false)
+export function useAudio(inputRef: React.RefObject<GameInput>, enabled: boolean, instrument: InstrumentType) {
   const [micError, setMicError] = useState<string | null>(null)
   const [detectedNote, setDetectedNote] = useState<NoteName | null>(null)
-  const detectorRef = useRef<PitchDetectorState | null>(null)
-  const instrumentRef = useRef(instrument)
-
-  const enableMic = useCallback(async (inst?: InstrumentType) => {
-    // 既存のdetectorがあれば停止
-    if (detectorRef.current) {
-      stopPitchDetector(detectorRef.current)
-      detectorRef.current = null
-    }
-    try {
-      const detector = await createPitchDetector((note) => {
-        if (inputRef.current.source !== 'keyboard' && inputRef.current.source !== 'piano') {
-          inputRef.current = { activeNote: note, source: note ? 'mic' : null }
-        }
-        setDetectedNote(note)
-      }, inst ?? instrumentRef.current)
-      detectorRef.current = detector
-      setMicEnabled(true)
-      setMicError(null)
-    } catch (err) {
-      setMicError('マイクへのアクセスが拒否されました')
-      console.error('Mic error:', err)
-    }
-  }, [inputRef])
-
-  const disableMic = useCallback(() => {
-    if (detectorRef.current) {
-      stopPitchDetector(detectorRef.current)
-      detectorRef.current = null
-    }
-    setMicEnabled(false)
-    setDetectedNote(null)
-  }, [])
-
-  // 楽器変更時にdetectorを再作成
+  const [requested, setRequested] = useState(false)
   useEffect(() => {
-    instrumentRef.current = instrument
-    if (detectorRef.current) {
-      enableMic(instrument)
-    }
-  }, [instrument, enableMic])
-
-  // ゲーム開始時にマイクを自動ON
-  useEffect(() => {
-    if (enabled && !detectorRef.current) {
-      enableMic()
-    }
-  }, [enabled, enableMic])
-
-  // Cleanup on unmount
-  useEffect(() => {
+    if (!enabled || !requested) return
+    let cancelled = false
+    let detector: PitchDetectorState | undefined
+    const input = inputRef.current
+    createPitchDetector(note => {
+      if (cancelled) return
+      if (note) press(input, note, 'mic')
+      else release(input, 'mic')
+      setDetectedNote(note)
+    }, instrument).then(result => {
+      if (cancelled) stopPitchDetector(result)
+      else detector = result
+    }).catch(() => {
+      if (cancelled) return
+      setRequested(false)
+      setMicError('マイクを使えません。端末の設定を確認してください')
+    })
     return () => {
-      if (detectorRef.current) {
-        stopPitchDetector(detectorRef.current)
-      }
+      cancelled = true
+      release(input, 'mic')
+      if (detector) stopPitchDetector(detector)
     }
-  }, [])
-
-  return { micEnabled, micError, detectedNote, enableMic, disableMic }
+  }, [inputRef, enabled, requested, instrument])
+  const toggleMic = () => {
+    setMicError(null)
+    setDetectedNote(null)
+    setRequested(v => !v)
+  }
+  return { micEnabled: enabled && requested, micError, detectedNote, toggleMic }
 }

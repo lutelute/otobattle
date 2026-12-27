@@ -125,18 +125,29 @@ export interface DisplaySettings {
   instrument: InstrumentType // 使用楽器（ピッチ検出最適化用）
 }
 
+export interface BossTrial {
+  rush?: boolean
+  stage: number
+  speed: 0.7 | 1
+}
+
 export interface GameState {
+  trial?: BossTrial
   player: Player
   enemies: Enemy[]
   particles: Particle[]
   beams: Beam[]
+  hits: number
+  misses: number
+  peakCombo: number
+  escaped: Pick<Enemy, 'note' | 'clef'>[]
   score: number
   wave: number
   waveTimer: number
   enemiesPerWave: number
   enemySpeed: number
   nextEnemyId: number
-  phase: 'title' | 'playing' | 'gameover' | 'waveAnnounce' | 'stageClear' | 'bossIntro'
+  phase: 'title' | 'playing' | 'gameover' | 'waveAnnounce' | 'stageClear' | 'bossIntro' | 'trialClear'
   waveAnnounceTimer: number
   time: number
   lastNoteAttack: NoteName | null
@@ -157,6 +168,7 @@ export interface GameState {
 }
 
 export type GameInput = {
+  pending: NoteName[]
   activeNote: NoteName | null
   source: 'keyboard' | 'piano' | 'mic' | 'midi' | null
 }

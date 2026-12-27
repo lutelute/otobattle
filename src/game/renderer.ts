@@ -2,7 +2,7 @@ import type { GameState, Enemy, DisplaySettings, NoteName, ClefType, Boss } from
 import { NOTES, getStaffPlacement } from './notes'
 import { CANVAS_BASE_WIDTH, CANVAS_BASE_HEIGHT, PLAYER_RADIUS, WAVE_ANNOUNCE_DURATION, COLORS, BEAM_ZIGZAG_AMPLITUDE, BEAM_ZIGZAG_SEGMENTS, BEAM_LIGHTNING_SEGMENTS, PROJECTILE_RADIUS } from './constants'
 import { drawSharp, drawNoteHead, drawStem, drawLedgerLine, drawTrebleClef, drawBassClef, drawAltoClef } from './musicGlyphs'
-import { getStage } from './stages'
+import { getStage, STAGES } from './stages'
 import { bossPanelPos } from './boss'
 
 let smuflReady = false
@@ -169,7 +169,7 @@ export function render(
     ctx.globalAlpha = pulse
     ctx.fillStyle = c.waveText
     ctx.font = 'bold 40px monospace'
-    ctx.fillText('STAGE CLEAR!', cx, cy - 50)
+    ctx.fillText(state.trial?.rush ? `CLEAR  ${state.stage} / ${STAGES.length}` : 'STAGE CLEAR!', cx, cy - 50)
     ctx.globalAlpha = 1
     ctx.fillStyle = c.noteColor === '#000000' ? '#333333' : '#e2e8f0'
     ctx.font = 'bold 16px monospace'
@@ -191,7 +191,7 @@ export function render(
     ctx.globalAlpha = 1
     ctx.fillStyle = c.waveText
     ctx.font = 'bold 22px monospace'
-    ctx.fillText('BOSS APPROACHING', cx, cy - 24)
+    ctx.fillText(state.trial?.rush ? `#${state.stage}  ${getStage(state.stage).name}` : 'BOSS APPROACHING', cx, cy - 24)
     ctx.restore()
   }
 
@@ -352,6 +352,14 @@ const PANEL_H = PANEL_STAFF_H + PANEL_PAD * 2 // 92px
  * 五線譜パネルを原点中心に描画（白パネル + 五線 + 記号 + 音符 + ソルフェージュ）
  * 敵とボスの要求パネルで共通利用する
  */
+export function drawReview(ctx: CanvasRenderingContext2D, note: NoteName, clef: ClefType) {
+  ctx.save()
+  ctx.clearRect(0, 0, 240, 200)
+  ctx.setTransform(2, 0, 0, 2, 120, 100)
+  drawStaffPanel(ctx, note, clef, false, themeColors('light'), 108)
+  ctx.restore()
+}
+
 function drawStaffPanel(
   ctx: CanvasRenderingContext2D,
   note: NoteName,
