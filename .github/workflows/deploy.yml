@@ -22,17 +22,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 20
-          cache: npm
-
-      - run: npm ci
-      - run: npm run build
-
+      # オトバトルは音符ビートフラッシュ（lutelute/onpu_beat_flash）に移したので、案内のページだけを出す。
+      # 前のゲームを出し直すときは、npm ci と npm run build を戻して path を dist にする
       - uses: actions/configure-pages@v4
       - uses: actions/upload-pages-artifact@v3
         with:
-          path: dist
+          path: redirect
       - id: deployment
         uses: actions/deploy-pages@v4
